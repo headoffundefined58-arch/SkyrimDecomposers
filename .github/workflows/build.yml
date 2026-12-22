@@ -1,0 +1,128 @@
+# SkyrimDecomposers SKSE plugin - cloud build.
+# Local toolchain probe: no cmake / MSVC / SDK on this machine, so the
+# authoritative build runs on windows-latest. CommonLibSSE-NG is PINNED at
+# v3.6.0 - changing it changes REL::ID and can break older Address Libraries.
+
+name: build SkyrimDecomposers
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PROJECT_TARGET: SkyrimDecomposers
+  DIST: dist/AE
+  BUILD: build_ae
+  CLIB_REF: v3.6.0
+  VCPKG_TRIPLET: x64-windows-static-md
+  VCPKG_ROOT: C:/vcpkg
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  build_ae:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Checkout pinned CommonLibSSE-NG
+        uses: actions/checkout@v4
+        with:
+          repository: CharmedBaryon/CommonLibSSE-NG
+          ref: ${{ env.CLIB_REF }}
+          path: external/CommonLibSSE-NG
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Verify CommonLibSSE-NG pin
+        shell: bash
+        run: |
+          CLIB_DIR=external/CommonLibSSE-NG
+          cm=$(cat "$CLIB_DIR/CMakeLists.txt")
+          body=$(printf '%s' "$cm" | tr '\n' ' ' | sed -n 's/.*project[[:space:]]*(\([^)]*\)).*/\1/p')
+          ver=$(printf '%s' "$body" | sed -n 's/.*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p')
+          if [ -z "$ver" ]; then
+            echo "::error::Cannot read VERSION from $CLIB_DIR project() block"
+            exit 1
+          fi
+          sha=$(git -C "$CLIB_DIR" rev-parse HEAD)
+          expected="${CLIB_REF#v}"
+          if [ "$ver" != "$expected" ]; then
+            echo "::error::CLib VERSION '$ver' != pinned '$expected' ($CLIB_REF)"
+            exit 1
+          fi
+          echo "### SkyrimDecomposers build inputs" >> $GITHUB_STEP_SUMMARY
+          echo "- CommonLibSSE-NG $ver ($sha), pin $CLIB_REF" >> $GITHUB_STEP_SUMMARY
+          echo "CLIB_VERSION=$ver" >> $GITHUB_ENV
+
+      - name: Remove conflicting proxy env vars
+        shell: pwsh
+        run: |
+          foreach ($n in 'HTTP_PROXY','http_proxy','HTTPS_PROXY','https_proxy','ALL_PROXY','all_proxy') {
+            if (Test-Path "env:$n") { Remove-Item "env:$n" }
+          }
+
+      - name: Install static dependencies
+        shell: bash
+        run: |
+          "${{ env.VCPKG_ROOT }}/vcpkg.exe" install \
+            spdlog:${{ env.VCPKG_TRIPLET }} rapidcsv:${{ env.VCPKG_TRIPLET }} \
+            --triplet ${{ env.VCPKG_TRIPLET }}
+
+      - name: Configure AE
+        run: >
+          cmake -B ${{ env.BUILD }} -S . -A x64
+          -DCMAKE_TOOLCHAIN_FILE="${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=${{ env.VCPKG_TRIPLET }}
+          -DENABLE_SKYRIM_SE=OFF -DENABLE_SKYRIM_AE=ON -DENABLE_SKYRIM_VR=OFF
+          -DBUILD_TESTS=OFF -DSKSE_SUPPORT_XBYAK=OFF
+
+      - name: Build AE
+        run: cmake --build ${{ env.BUILD }} --config Release --parallel
+
+      - name: Collect AE artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/AE/SKSE/Plugins" | Out-Null
+          $dll = Get-ChildItem -Recurse -Filter "SkyrimDecomposers.dll" -Path "build_ae" | Select-Object -First 1
+          if (-not $dll) { Write-Error "missing SkyrimDecomposers.dll"; Get-ChildItem -Recurse -Include *.dll -Path "build_ae" | Select-Object FullName; exit 1 }
+          Copy-Item $dll.FullName "dist/AE/SKSE/Plugins/"
+          $pdb = Get-ChildItem -Recurse -Filter "SkyrimDecomposers.pdb" -Path "build_ae" | Select-Object -First 1
+          if ($pdb) { Copy-Item $pdb.FullName "dist/AE/SKSE/Plugins/" }
+          if (Test-Path "config/SkyrimDecomposers.ini") {
+            Copy-Item "config/SkyrimDecomposers.ini" "dist/AE/SKSE/Plugins/"
+          }
+
+      - name: Verify AE DLL
+        shell: bash
+        run: |
+          python scripts/check_plugin_dll.py "dist/AE/SKSE/Plugins/SkyrimDecomposers.dll"
+          python scripts/list_dependencies.py "dist/AE/SKSE/Plugins/SkyrimDecomposers.dll" --deploy-dir "dist/AE/SKSE/Plugins"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SkyrimDecomposers-AE
+          path: ${{ env.DIST }}
+          if-no-files-found: error
+
+      - name: Zip artifact
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/AE/*" -DestinationPath "SkyrimDecomposers-AE.zip" -Force
+
+      - name: Publish to release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: skyrimdecomposers-latest
+          name: SkyrimDecomposers SKSE plugin (latest)
+          files: SkyrimDecomposers-AE.zip
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
