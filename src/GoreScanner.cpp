@@ -173,7 +173,7 @@ namespace
 		switch (a_type) {
 		case RE::FormType::Hazard:     // BGSHazard -> PlacedHazard REFR（MC 走这里）
 		case RE::FormType::Static:     // STAT
-		case RE::FormType::MSTT:       // MSTT
+		case RE::FormType::MovableStatic:       // MSTT
 		case RE::FormType::Activator:  // ACTI
 		case RE::FormType::Armor:      // ARMO（少数模组把碎肉做成护甲模型）
 		case RE::FormType::Container:  // CONT（同上，仅当 EDID/节点名命中才收）
@@ -560,23 +560,23 @@ namespace CF
 
 			cell->ForEachReferenceInRange(
 				pos, radius,
-				[&](RE::TESObjectREFR& a_ref) -> BSContainer::ForEachResult {
+				[&](RE::TESObjectREFR& a_ref) -> RE::BSContainer::ForEachResult {
 					try {
 						if (store.Size() >= static_cast<std::size_t>(cfg.maxActiveGore)) {
-							return BSContainer::ForEachResult::kStop;
+							return RE::BSContainer::ForEachResult::kStop;
 						}
 						const auto cls = ClassifyGore(a_ref);
 						if (!cls.isGore) {
-							return BSContainer::ForEachResult::kContinue;
+							return RE::BSContainer::ForEachResult::kContinue;
 						}
 						const auto handle = a_ref.GetHandle();
 						if (std::find(seen.begin(), seen.end(), handle) != seen.end()) {
-							return BSContainer::ForEachResult::kContinue;
+							return RE::BSContainer::ForEachResult::kContinue;
 						}
 						// FeedingAnimator 只改 3D 的 local.scale，持久 GetScale() 不变，
 						// 所以这项只是防御其它模组用 SetScale 把碎肉缩到几乎消失。
 						if (a_ref.GetScale() <= 0.02f) {
-							return BSContainer::ForEachResult::kContinue;
+							return RE::BSContainer::ForEachResult::kContinue;
 						}
 
 						GoreTarget target;
@@ -596,7 +596,7 @@ namespace CF
 					} catch (...) {
 						// 单个引用解析失败不能中断整次扫描。
 					}
-					return BSContainer::ForEachResult::kContinue;
+					return RE::BSContainer::ForEachResult::kContinue;
 				});
 		} catch (...) {
 			spdlog::warn("[CF] GoreScanner::Tick 异常，已跳过本帧");
